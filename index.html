@@ -1,0 +1,1686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Scan &amp; Go" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <title>Scan &amp; Go Order Scanner</title>
+  <script src="https://unpkg.com/@ericblade/quagga2@1.8.4/dist/quagga.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root {
+      --bg: #020617;
+      --surface: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+
+    /* Full-screen live camera background */
+    #videoWrap {
+      position: fixed;
+      inset: 0;
+      background: #000;
+    }
+    #video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    /* Top bar overlay */
+    .top-bar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      padding: env(safe-area-inset-top, 10px) 12px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: linear-gradient(to bottom, rgba(2,6,23,0.85), rgba(2,6,23,0));
+      z-index: 20;
+    }
+    .pill {
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      backdrop-filter: blur(8px);
+      cursor: pointer;
+    }
+    .pill.active { border-color: var(--ok); color: #86efac; }
+    .pill.warn { border-color: var(--warn); color: #fde68a; }
+    .step-badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      background: rgba(56, 189, 248, 0.14);
+      padding: 3px 8px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .undo-bar {
+      position: fixed;
+      bottom: calc(env(safe-area-inset-bottom, 12px) + 72px);
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(34, 197, 94, 0.55);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      z-index: 30;
+      backdrop-filter: blur(8px);
+      max-width: 92vw;
+    }
+    .undo-bar button {
+      background: var(--warn);
+      color: #020617;
+      border: none;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-weight: 700;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+
+    /* Sam's Club style target reticle */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .reticle {
+      width: min(86vw, 360px);
+      height: 170px;
+      border-radius: 16px;
+      box-shadow: 0 0 0 2000px rgba(2, 6, 23, 0.5);
+      position: relative;
+      border: 2px solid rgba(56, 189, 248, 0.85);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .reticle.locked {
+      border-color: var(--ok);
+      transform: scale(1.03);
+    }
+    .scan-line {
+      position: absolute;
+      left: 12px; right: 12px;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      box-shadow: 0 0 10px var(--accent);
+      animation: sweep 2s ease-in-out infinite;
+    }
+    .reticle.locked .scan-line { background: var(--ok); box-shadow: 0 0 14px var(--ok); }
+    @keyframes sweep {
+      0%, 100% { top: 18px; }
+      50% { top: calc(100% - 20px); }
+    }
+    .reticle-hint {
+      margin-top: 14px;
+      font-size: 0.85rem;
+      color: #e2e8f0;
+      background: rgba(2, 6, 23, 0.72);
+      padding: 6px 12px;
+      border-radius: 999px;
+    }
+
+    /* Bottom controls over camera */
+    .cam-controls {
+      position: fixed;
+      bottom: calc(env(safe-area-inset-bottom, 12px) + 12px);
+      left: 12px; right: 12px;
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      z-index: 20;
+    }
+    .cam-controls button {
+      flex: 1;
+      max-width: 170px;
+      padding: 12px 10px;
+      border-radius: 12px;
+      border: 1px solid rgba(148,163,184,0.3);
+      background: rgba(15, 23, 42, 0.86);
+      color: var(--text);
+      font-size: 0.88rem;
+      font-weight: 600;
+      backdrop-filter: blur(8px);
+      cursor: pointer;
+    }
+    .cam-controls button.primary {
+      background: var(--accent);
+      color: #082f49;
+      border-color: transparent;
+    }
+
+    /* Bottom Sheet (slides up on scan / manual / settings) */
+    .sheet {
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      border-radius: 20px 20px 0 0;
+      padding: 16px 16px calc(env(safe-area-inset-bottom, 16px) + 16px);
+      max-height: 82vh;
+      overflow-y: auto;
+      z-index: 40;
+      transform: translateY(105%);
+      transition: transform 0.22s ease;
+    }
+    .sheet.open { transform: translateY(0); }
+    .sheet-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .sheet-head h2 { font-size: 1.05rem; margin: 0; }
+    .close-btn {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    label { display: block; font-size: 0.76rem; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="number"], input[type="url"], input[type="email"], input[type="date"], textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #020617;
+      color: var(--text);
+      font-size: 0.96rem;
+      font-family: inherit;
+    }
+    textarea { resize: vertical; min-height: 54px; }
+    .row { display: flex; gap: 8px; margin-bottom: 8px; }
+    .row > div { flex: 1; }
+    .sizes {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      margin: 8px 0 12px;
+    }
+    .size-box {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 3px;
+      text-align: center;
+    }
+    .size-box input {
+      border: none;
+      background: transparent;
+      text-align: center;
+      font-weight: 700;
+      padding: 4px 0;
+    }
+    .stepper { display: flex; gap: 4px; margin-top: 4px; }
+    .stepper button {
+      flex: 1;
+      padding: 6px 0;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1e293b;
+      color: var(--text);
+      font-size: 1rem;
+      font-weight: 700;
+    }
+    .btn {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: none;
+      font-size: 0.96rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn.ok { background: var(--ok); color: #052e16; }
+    .btn.accent { background: var(--accent); color: #082f49; }
+    .btn.secondary { background: #334155; color: var(--text); }
+    .toast {
+      position: fixed;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 0.82rem;
+      z-index: 60;
+      display: none;
+      max-width: 92vw;
+      line-height: 1.35;
+      text-align: center;
+      word-break: break-word;
+    }
+    .toast.ok { border-color: var(--ok); color: #86efac; }
+    .toast.warn { border-color: var(--warn); color: #fde68a; }
+    .toast.err { border-color: var(--err); color: #fca5a5; }
+    .muted { font-size: 0.78rem; color: var(--muted); }
+    #workCanvas { display: none; }
+  </style>
+</head>
+<body>
+  <div id="videoWrap">
+    <video id="video" playsinline muted autoplay></video>
+  </div>
+  <canvas id="workCanvas"></canvas>
+
+  <div class="top-bar">
+    <button id="customerPill" class="pill" onclick="openSheet('settingsSheet')">1. Customer: None</button>
+    <div style="display:flex; gap:6px; align-items:center;">
+      <button id="queuePill" class="pill warn" style="display:none;" onclick="flushOfflineQueue(true)">Queued: 0</button>
+      <button id="catalogPill" class="pill" onclick="syncCatalog()">Catalog: —</button>
+    </div>
+  </div>
+
+  <div class="overlay">
+    <div id="reticle" class="reticle">
+      <div class="scan-line"></div>
+    </div>
+    <div id="reticleHint" class="reticle-hint">Point camera at barcode</div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <div id="undoBar" class="undo-bar">
+    <span id="undoText">Added item</span>
+    <button onclick="undoLastOrder()">Undo</button>
+  </div>
+
+  <div class="cam-controls">
+    <button id="torchBtn" onclick="toggleTorch()">Flash</button>
+    <button class="primary" onclick="openManual()">Type Code</button>
+    <button onclick="openSheet('settingsSheet')">Customer / Send</button>
+  </div>
+
+  <!-- Add Item Sheet (slides up on barcode lock) -->
+  <div id="itemSheet" class="sheet">
+    <div class="sheet-head">
+      <h2 id="itemTitle">Scanned Item</h2>
+      <button class="close-btn" onclick="closeItemSheet()">Scan Next</button>
+    </div>
+    <div id="itemPhotoWrap" style="display:none !important;">
+      <img id="itemPhotoImg" alt="Product" />
+      <div>
+        <div id="itemPhotoStyle"></div>
+        <div id="itemPhotoMeta"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Barcode</label>
+        <input id="barcodeInput" type="text" />
+      </div>
+      <div style="flex:0 0 84px; display:flex; align-items:end;">
+        <button class="btn secondary" style="padding:10px;" onclick="lookupCurrent()">Lookup</button>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Style Number</label>
+        <input id="styleInput" type="text" placeholder="Enter style #" />
+      </div>
+      <div style="flex:0 0 100px;">
+        <label>Price ($)</label>
+        <input id="priceInput" type="number" min="0" step="0.01" placeholder="0.00" />
+      </div>
+      <div style="flex:0 0 96px;">
+        <label>Batch / PO</label>
+        <input id="batchInput" type="text" placeholder="Optional" />
+      </div>
+    </div>
+    <div style="margin-bottom:8px;">
+      <label>Description</label>
+      <input id="descInput" type="text" placeholder="Optional description" />
+    </div>
+    <label style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
+      <input id="saveCatalogChk" type="checkbox" style="width:auto;" checked />
+      Save barcode → style to Catalog
+    </label>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+      <label id="sizesLabel" style="margin:0;">Quantities</label>
+      <button type="button" id="toggleAllSizesBtn" class="muted" style="background:none; border:none; padding:2px 4px; font-size:0.74rem; text-decoration:underline; cursor:pointer;" onclick="toggleShowAllSizes()">Show all sizes</button>
+    </div>
+    <div id="sizesGrid" class="sizes">
+      <div class="size-box" data-size="XS"><label>XS</label><input id="qtyXS" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyXS',-1)">−</button><button onclick="step('qtyXS',1)">+</button></div></div>
+      <div class="size-box" data-size="S"><label>S</label><input id="qtyS" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyS',-1)">−</button><button onclick="step('qtyS',1)">+</button></div></div>
+      <div class="size-box" data-size="M"><label>M</label><input id="qtyM" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyM',-1)">−</button><button onclick="step('qtyM',1)">+</button></div></div>
+      <div class="size-box" data-size="L"><label>L</label><input id="qtyL" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyL',-1)">−</button><button onclick="step('qtyL',1)">+</button></div></div>
+      <div class="size-box" data-size="XL"><label>XL</label><input id="qtyXL" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyXL',-1)">−</button><button onclick="step('qtyXL',1)">+</button></div></div>
+      <div class="size-box" data-size="XXL"><label>XXL</label><input id="qtyXXL" type="number" min="0" value="0" /><div class="stepper"><button onclick="step('qtyXXL',-1)">−</button><button onclick="step('qtyXXL',1)">+</button></div></div>
+    </div>
+
+    <button id="saveBtn" class="btn ok" onclick="saveOrder()">Add to Order</button>
+  </div>
+
+  <!-- Setup / Customer Sheet -->
+  <div id="settingsSheet" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <span class="step-badge">Step 1 · Pick or Scan Customer</span>
+        <h2 style="margin-top:2px;">Customer &amp; Order</h2>
+      </div>
+      <button class="close-btn" onclick="closeSheets()">Done</button>
+    </div>
+    <div style="margin-bottom:8px;">
+      <label>Customer Name (creates tab + logs to master)</label>
+      <input id="customerInput" type="text" placeholder="e.g. Acme Boutique" oninput="savePrefs()" />
+    </div>
+    <div class="row">
+      <div>
+        <label>Customer Email</label>
+        <input id="custEmailInput" type="email" placeholder="buyer@store.com" oninput="savePrefs()" />
+      </div>
+      <div>
+        <label>Phone</label>
+        <input id="custPhoneInput" type="text" placeholder="Optional" oninput="savePrefs()" />
+      </div>
+    </div>
+    <div style="margin-bottom:8px;">
+      <label>Shipping Address</label>
+      <input id="custAddrInput" type="text" placeholder="742 Market St, Denver, CO 80202" oninput="syncSameAddr(); savePrefs();" />
+    </div>
+    <div style="margin-bottom:8px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <label style="margin:0;">Billing Address</label>
+        <label style="display:flex; gap:5px; align-items:center; margin:0; font-size:0.72rem; cursor:pointer;">
+          <input id="sameAddrChk" type="checkbox" style="width:auto;" onchange="syncSameAddr(); savePrefs();" />
+          Same as shipping
+        </label>
+      </div>
+      <input id="custBillInput" type="text" placeholder="Billing address" oninput="savePrefs()" />
+    </div>
+    <div class="row">
+      <div>
+        <label>Start Ship Date</label>
+        <input id="startShipInput" type="date" oninput="savePrefs()" />
+      </div>
+      <div>
+        <label>Cancel Ship Date</label>
+        <input id="cancelShipInput" type="date" oninput="savePrefs()" />
+      </div>
+    </div>
+    <div style="margin-bottom:8px;">
+      <label>Special Order Note (entire order)</label>
+      <textarea id="specialNoteInput" placeholder="Delivery notes, packing instructions, terms..." oninput="savePrefs()"></textarea>
+    </div>
+    <div style="margin-bottom:8px;">
+      <label>Payment Note (last 4 / method only — no full card # or CVV)</label>
+      <input id="custPayInput" type="text" placeholder="e.g. Visa ••4242, Net 30, Invoice sent" oninput="savePrefs()" />
+    </div>
+    <div style="display:flex; gap:8px; margin-bottom:8px;">
+      <button type="button" class="btn secondary" onclick="document.getElementById('bizCardInput').click()">Snap Business Card</button>
+      <button type="button" id="saveCustomerBtn" class="btn accent" onclick="saveCustomer()">Save Customer</button>
+    </div>
+    <input id="bizCardInput" type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleBizCard(this)" />
+    <img id="bizCardPreview" alt="Business card preview" style="display:none; width:100%; max-height:130px; object-fit:contain; border-radius:8px; border:1px solid var(--border); margin-bottom:8px; background:#020617;" />
+    <details id="ocrDebugWrap" style="display:none; margin-bottom:8px;">
+      <summary class="muted" style="cursor:pointer;">Show OCR text read from card</summary>
+      <pre id="ocrDebugText" style="white-space:pre-wrap; font-size:0.72rem; color:var(--muted); background:#020617; border:1px solid var(--border); border-radius:8px; padding:8px; margin:6px 0 0; max-height:120px; overflow-y:auto;"></pre>
+    </details>
+    <div style="border-top:1px solid var(--border); padding-top:10px; margin:10px 0 8px;">
+      <span class="step-badge">Step 3 · Review &amp; Send</span>
+    </div>
+    <button type="button" id="emailCustomerBtn" class="btn ok" style="margin-bottom:8px;" onclick="emailCustomer()">Email Customer Their Order Copy</button>
+    <button type="button" class="btn secondary" style="margin-bottom:12px;" onclick="newCustomer()">New Customer (Clear All Fields)</button>
+
+    <details style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
+      <summary class="muted" style="cursor:pointer; font-weight:600; padding:4px 0;">Advanced Settings (Setup Only)</summary>
+      <div style="margin:8px 0;">
+        <label>Apps Script Web App URL (deployed as "Anyone")</label>
+        <input id="apiUrlInput" type="url" value="" placeholder="https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec" oninput="savePrefs()" />
+      </div>
+      <div style="margin-bottom:10px;">
+        <label>Optional API Token (if set in Script Properties)</label>
+        <input id="tokenInput" type="text" placeholder="Leave blank if not set" oninput="savePrefs()" />
+      </div>
+      <button class="btn secondary" onclick="syncCatalog();">Sync Catalog</button>
+      <p class="muted" style="margin-top:8px;">
+        For security &amp; PCI compliance, never store credit card photos, full card numbers, or CVVs here — use a payment note (e.g. last 4 digits) or send a Stripe/Square invoice.
+      </p>
+    </details>
+  </div>
+
+  <script>
+    const ALL_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+    const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+    const QTY_IDS = ['qtyXS', 'qtyS', 'qtyM', 'qtyL', 'qtyXL', 'qtyXXL'];
+    let activeSizes = DEFAULT_SIZES.slice();
+    let showingAllSizes = false;
+    let stream = null;
+    let track = null;
+    let torchOn = false;
+    let scanning = true;
+    let scanTimer = null;
+    let catalog = {};
+    try { catalog = JSON.parse(localStorage.getItem('sg_catalog_cache') || '{}') || {}; } catch (_) { catalog = {}; }
+    let offlineQueue = [];
+    try { offlineQueue = JSON.parse(localStorage.getItem('sg_offline_queue') || '[]') || []; } catch (_) { offlineQueue = []; }
+    let lastOrderRef = null;
+    let isFlushingQueue = false;
+    let lastCode = '';
+    let streak = 0;
+
+    // Load saved settings
+    let pendingBizCardB64 = '';
+    const prefs = {
+      customer: localStorage.getItem('sg_customer') || '',
+      custEmail: localStorage.getItem('sg_cust_email') || '',
+      custPhone: localStorage.getItem('sg_cust_phone') || '',
+      custAddr: localStorage.getItem('sg_cust_addr') || '',
+      custBill: localStorage.getItem('sg_cust_bill') || '',
+      startShip: localStorage.getItem('sg_start_ship') || '',
+      cancelShip: localStorage.getItem('sg_cancel_ship') || '',
+      specialNote: localStorage.getItem('sg_special_note') || '',
+      custPay: localStorage.getItem('sg_cust_pay') || '',
+      apiUrl: localStorage.getItem('sg_api_url') || document.getElementById('apiUrlInput').value,
+      token: localStorage.getItem('sg_token') || '',
+      batch: localStorage.getItem('sg_batch') || '',
+    };
+    document.getElementById('customerInput').value = prefs.customer;
+    document.getElementById('custEmailInput').value = prefs.custEmail;
+    document.getElementById('custPhoneInput').value = prefs.custPhone;
+    document.getElementById('custAddrInput').value = prefs.custAddr;
+    document.getElementById('custBillInput').value = prefs.custBill;
+    document.getElementById('startShipInput').value = prefs.startShip;
+    document.getElementById('cancelShipInput').value = prefs.cancelShip;
+    document.getElementById('specialNoteInput').value = prefs.specialNote;
+    document.getElementById('custPayInput').value = prefs.custPay;
+    document.getElementById('apiUrlInput').value = prefs.apiUrl;
+    document.getElementById('tokenInput').value = prefs.token;
+    document.getElementById('batchInput').value = prefs.batch;
+    updateCustomerPill();
+
+    function syncSameAddr() {
+      const chk = document.getElementById('sameAddrChk');
+      if (chk && chk.checked) {
+        document.getElementById('custBillInput').value = document.getElementById('custAddrInput').value.trim();
+      }
+    }
+
+    function savePrefs() {
+      prefs.customer = document.getElementById('customerInput').value.trim();
+      prefs.custEmail = document.getElementById('custEmailInput').value.trim();
+      prefs.custPhone = document.getElementById('custPhoneInput').value.trim();
+      prefs.custAddr = document.getElementById('custAddrInput').value.trim();
+      prefs.custBill = document.getElementById('custBillInput').value.trim();
+      prefs.startShip = document.getElementById('startShipInput').value;
+      prefs.cancelShip = document.getElementById('cancelShipInput').value;
+      prefs.specialNote = document.getElementById('specialNoteInput').value.trim();
+      prefs.custPay = document.getElementById('custPayInput').value.trim();
+      prefs.apiUrl = document.getElementById('apiUrlInput').value.trim();
+      prefs.token = document.getElementById('tokenInput').value.trim();
+      prefs.batch = document.getElementById('batchInput').value.trim();
+      localStorage.setItem('sg_customer', prefs.customer);
+      localStorage.setItem('sg_cust_email', prefs.custEmail);
+      localStorage.setItem('sg_cust_phone', prefs.custPhone);
+      localStorage.setItem('sg_cust_addr', prefs.custAddr);
+      localStorage.setItem('sg_cust_bill', prefs.custBill);
+      localStorage.setItem('sg_start_ship', prefs.startShip);
+      localStorage.setItem('sg_cancel_ship', prefs.cancelShip);
+      localStorage.setItem('sg_special_note', prefs.specialNote);
+      localStorage.setItem('sg_cust_pay', prefs.custPay);
+      localStorage.setItem('sg_api_url', prefs.apiUrl);
+      localStorage.setItem('sg_token', prefs.token);
+      localStorage.setItem('sg_batch', prefs.batch);
+      updateCustomerPill();
+    }
+
+    function persistOfflineQueue() {
+      try { localStorage.setItem('sg_offline_queue', JSON.stringify(offlineQueue)); } catch (_) {}
+      const pill = document.getElementById('queuePill');
+      if (!pill) return;
+      if (offlineQueue.length > 0) {
+        pill.textContent = `Queued: ${offlineQueue.length} ↻`;
+        pill.style.display = 'inline-block';
+      } else {
+        pill.style.display = 'none';
+      }
+    }
+
+    function enqueueOffline(payload) {
+      offlineQueue.push({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), payload, queuedAt: new Date().toISOString() });
+      persistOfflineQueue();
+    }
+
+    async function flushOfflineQueue(manual = false) {
+      if (isFlushingQueue || !offlineQueue.length) {
+        if (manual && !offlineQueue.length) toast('All orders already synced!', 'ok');
+        return;
+      }
+      if (navigator.onLine === false) {
+        if (manual) toast('Still offline — will sync automatically when signal returns.', 'warn');
+        return;
+      }
+      isFlushingQueue = true;
+      let synced = 0;
+      try {
+        while (offlineQueue.length > 0) {
+          const item = offlineQueue[0];
+          const res = await apiPost(item.payload);
+          if (res && res.ok) {
+            offlineQueue.shift();
+            persistOfflineQueue();
+            synced++;
+          } else {
+            break;
+          }
+        }
+        if (synced > 0) toast(`Synced ${synced} queued item(s)!`, 'ok');
+        else if (manual) toast('Could not sync yet — will retry automatically.', 'warn');
+      } catch (_) {
+        if (manual) toast('Connection unstable — queued orders are safe.', 'warn');
+      } finally {
+        isFlushingQueue = false;
+      }
+    }
+
+    function showUndoBar(label, ref) {
+      lastOrderRef = ref;
+      const bar = document.getElementById('undoBar');
+      const txt = document.getElementById('undoText');
+      if (!bar || !txt) return;
+      txt.textContent = label;
+      bar.style.display = 'flex';
+      clearTimeout(bar._t);
+      bar._t = setTimeout(() => { bar.style.display = 'none'; }, 12000);
+    }
+
+    async function undoLastOrder() {
+      if (!lastOrderRef) return;
+      const ref = lastOrderRef;
+      lastOrderRef = null;
+      document.getElementById('undoBar').style.display = 'none';
+      if (ref.queued) {
+        offlineQueue = offlineQueue.filter((q) => q.payload.barcode !== ref.barcode || q.payload.styleNumber !== ref.styleNumber);
+        persistOfflineQueue();
+        return toast(`Removed queued ${ref.styleNumber}.`, 'ok');
+      }
+      try {
+        const res = await apiPost({
+          action: 'undo',
+          row: ref.row,
+          barcode: ref.barcode,
+          customer: ref.customer,
+          customerRow: ref.customerRow,
+        });
+        if (res && res.ok) toast(`Undid ${ref.styleNumber}!`, 'ok');
+        else toast((res && res.error) || 'Could not undo row.', 'warn');
+      } catch (_) {
+        toast('Offline — delete that row in the Sheet if needed.', 'warn');
+      }
+    }
+
+    function rotateCardCanvas(img, deg, maxDim = 1600) {
+      const scale = Math.min(2.0, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const swap = deg === 90 || deg === 270;
+      const c = document.createElement('canvas');
+      c.width = swap ? h : w;
+      c.height = swap ? w : h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate((deg * Math.PI) / 180);
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      return c;
+    }
+
+    function preprocessCardCanvas(img, maxDim, invert, deg = 0) {
+      const c = rotateCardCanvas(img, deg, maxDim);
+      const ctx = c.getContext('2d');
+      const w = c.width;
+      const h = c.height;
+
+      const id = ctx.getImageData(0, 0, w, h);
+      const d = id.data;
+      // Compute luminance histogram to stretch contrast cleanly without clipping text
+      const hist = new Uint32Array(256);
+      const gray = new Uint8Array(d.length / 4);
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+        const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        gray[j] = g;
+        hist[g]++;
+      }
+      const total = gray.length;
+      let lo = 0, hi = 255, acc = 0;
+      for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc >= total * 0.02) { lo = t; break; } }
+      acc = 0;
+      for (let t = 255; t >= 0; t--) { acc += hist[t]; if (acc >= total * 0.02) { hi = t; break; } }
+      const range = Math.max(1, hi - lo);
+
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+        let v = Math.round(((gray[j] - lo) / range) * 255);
+        v = Math.max(0, Math.min(255, v));
+        if (invert) v = 255 - v;
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(id, 0, 0);
+      return c.toDataURL('image/png');
+    }
+
+    function extractEmail(rawText) {
+      const candidates = []; // { email, literalAt }
+      const strictRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+      const lines = String(rawText || '').split(/\r?\n/);
+
+      for (const rawLine of lines) {
+        const line = rawLine
+          .replace(/^[|•·=\-&@©®\s]*(?:e[\s\-._]*mail|email|mail|mailto|e)\s*[:;\-=~—–._]+\s*/i, '')
+          .replace(/[;,|]+$/, '')
+          .trim();
+
+        // 1) Literal @ matches (highest trust) — allow spaces right around @ or dot (e.g. "buyer @westernboutique.demo")
+        const litFixed = line
+          .replace(/([A-Za-z0-9._%+-])\s*@\s*([A-Za-z0-9-])/g, '$1@$2')
+          .replace(/(@[A-Za-z0-9-]+)\s*\.\s*([A-Za-z]{2,})\b/g, '$1.$2')
+          .replace(/(@[A-Za-z0-9-]+)\s+(com|net|org|co|io|shop|store|us|biz|info)\b/gi, '$1.$2')
+          .replace(/\.corn\b/gi, '.com')
+          .replace(/\.c0m\b/gi, '.com')
+          .replace(/\.con\b/gi, '.com')
+          .replace(/\.cm\b/gi, '.com')
+          .replace(/\.0rg\b/gi, '.org')
+          .replace(/\.nel\b/gi, '.net');
+
+        const litDirect = litFixed.match(strictRe);
+        if (litDirect) {
+          for (const e of litDirect) candidates.push({ email: e, literalAt: true });
+        }
+        // Also join OCR-split spaces in local part when a literal @ exists on this line
+        if (litFixed.includes('@')) {
+          const joined = litFixed.replace(
+            /([A-Za-z0-9._%+-]+(?:\s+[A-Za-z0-9._%+-]+){1,3})\s*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
+            (_, loc, dom) => {
+              const cleanLoc = loc.replace(/^(?:e[\s\-._]*mail|email|mail|mailto|e)\s+/i, '').replace(/\s+/g, '');
+              return cleanLoc + dom;
+            }
+          );
+          const jHits = joined.match(strictRe);
+          if (jHits) {
+            for (const e of jHits) candidates.push({ email: e, literalAt: true });
+          }
+        }
+
+        // 2) Only try synthetic @ repair if line is NOT a website line (no www.) and has no literal @
+        if (!line.includes('@') && !/\bwww\./i.test(line)) {
+          const synFixed = litFixed
+            .replace(/\s*\(\s*at\s*\)\s*|\s*\[\s*at\s*\]\s*/gi, '@')
+            .replace(/([A-Za-z0-9._%+-]{3,})\s+[aQ0O®©¢]\s+([A-Za-z0-9-]+\.(?:com|net|org|co|io|shop|store|us|biz|info))\b/gi, '$1@$2');
+          const synHits = synFixed.match(strictRe);
+          if (synHits) {
+            for (const e of synHits) candidates.push({ email: e, literalAt: false });
+          }
+        }
+      }
+
+      const cleaned = candidates
+        .map((c) => ({
+          email: c.email.replace(/^[.\-_]+|[.,;:]+$/g, '').toLowerCase(),
+          literalAt: c.literalAt,
+        }))
+        .filter((c) => {
+          const e = c.email;
+          if (!/^[a-z0-9._%+-]{2,}@[a-z0-9.-]+\.[a-z]{2,}$/.test(e)) return false;
+          if (e.endsWith('@example.com')) return false;
+          const [local, domain] = e.split('@');
+          if (!local || !domain) return false;
+          // Reject website lines accidentally turned into emails (e.g. info@www.examplebrand.com)
+          if (/^www\./.test(domain) || domain.includes('..')) return false;
+          if (/^(www|http|https)$/.test(local) || /^www/.test(local) || local.endsWith('.') || /^[._-]+$/.test(local)) return false;
+          return true;
+        });
+
+      if (!cleaned.length) return { email: '', literalAt: false };
+      cleaned.sort((a, b) => {
+        if (a.literalAt !== b.literalAt) return a.literalAt ? -1 : 1;
+        return b.email.length - a.email.length;
+      });
+      return cleaned[0];
+    }
+
+    const US_STATES = new Set([
+      'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD',
+      'MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC',
+      'SD','TN','TX','UT','VT','VA','WA','WV','WI','WY','DC'
+    ]);
+
+    function normalizeZipToken(z) {
+      return String(z || '').replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/[^\d-]/g, '');
+    }
+
+    function extractCityStateZip(lines) {
+      const candidates = [];
+      for (let i = 0; i < lines.length; i++) {
+        candidates.push({ text: lines[i], idx: i, span: 1 });
+        if (i + 1 < lines.length) {
+          candidates.push({ text: `${lines[i]} ${lines[i + 1]}`, idx: i, span: 2 });
+        }
+      }
+      const re = /([A-Za-z][A-Za-z .'-]{1,28}?)[,;\s]+([A-Za-z]{2})[,;\s\-–—]*([\dOoIl|]{5}(?:-[\dOoIl|]{4})?)\b/g;
+      let best = null;
+      for (const cand of candidates) {
+        let m;
+        re.lastIndex = 0;
+        while ((m = re.exec(cand.text))) {
+          const st = m[2].toUpperCase();
+          if (!US_STATES.has(st)) continue;
+          const zip = normalizeZipToken(m[3]);
+          if (!/^\d{5}(?:-\d{4})?$/.test(zip)) continue;
+          let city = m[1]
+            .replace(/^(?:addr|address|location|office|hq|ship\s*to|bill\s*to|city\s*,?\s*state)\s*[:;\-=~]*\s*/i, '')
+            .replace(/^.*(?:,\s*|\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|couri|cout|coutt|crt|pl|place|pkwy|parkway|cir|circle|hwy|ste|suite|unit|apt|floor|fl)\.?\s+#?\w*\s+)/i, '')
+            .replace(/^(?:[A-Za-z0-9®©•·\-|+\\/*~]\s+)+/, '')
+            .replace(/^[|,;.\-\s]+|[,;.\-\s]+$/g, '')
+            .trim();
+          if (city.length < 2 || /\d{3}/.test(city)) continue;
+          const formatted = `${city}, ${st} ${zip}`;
+          const score = (cand.span === 1 ? 10 : 5) + Math.min(city.length, 15) * 0.1;
+          if (!best || score > best.score) {
+            best = { value: formatted, idx: cand.idx, span: cand.span, score, raw: m[0] };
+          }
+        }
+      }
+      return best;
+    }
+
+    function cleanStreetCandidate(rawLine) {
+      let s = String(rawLine || '')
+        .replace(/^(?:addr|address|location|office|hq|ship\s*to|bill\s*to)\s*[:;\-=~]+\s*/i, '')
+        // Strip leading map-pin icon glyphs (e.g. "@ ", "o ", "9 ", "de © ", "i ") before house number
+        .replace(/^[^0-9]{0,8}(?=\d{2,6}\s+[A-Za-z])/, '')
+        .replace(/^(?:[A-Za-z0-9®©@•·\-|Q]\s+)+(?=\d{2,6}\s+[A-Za-z])/, '')
+        // Strip trailing Instagram/social column bleeding onto same line (e.g. "(0) boutique_official")
+        .replace(/\s+(?:\([0oO]\)|\[[^\]]*\]|[@®©])\s*[A-Za-z0-9._-]+.*$/, '')
+        .replace(/\s+[|,;.\-–—]+$/, '')
+        .replace(/[;,]+$/, '')
+        .trim();
+      return s;
+    }
+
+    function looksLikeGarbageWord(w) {
+      const alpha = w.replace(/[^A-Za-z]/g, '');
+      if (alpha.length >= 4) {
+        const vowels = (alpha.match(/[aeiouyAEIOUY]/g) || []).length;
+        if (vowels === 0 || vowels / alpha.length < 0.18) return true;
+        if (/[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]{5,}/.test(alpha)) return true;
+      }
+      return false;
+    }
+
+    function scoreCustomerName(line, idx, ctx) {
+      const l = String(line || '').replace(/^[|•·\-–—\s]+|[|•·\-–—\s]+$/g, '').replace(/\s+/g, ' ').trim();
+      if (l.length < 3 || l.length > 58) return -999;
+      if (ctx.boilerplateRe.test(l)) return -999;
+      if (/[<>={}[\]\\/~^$%_*;@©®]/.test(l)) return -999;
+      if (ctx.email && l.toLowerCase().includes(ctx.email)) return -999;
+      if (ctx.phone && ctx.phone.replace(/\D/g, '').length >= 7 && l.replace(/\D/g, '').includes(ctx.phone.replace(/\D/g, '').slice(-7))) return -999;
+      if (ctx.urlRe.test(l)) return -999;
+      if (ctx.street && (l.includes(ctx.street) || ctx.streetRe.test(l))) return -999;
+      if (ctx.csz && (l.includes(ctx.csz.raw) || l.toLowerCase().includes(ctx.csz.value.split(',')[0].toLowerCase()))) return -999;
+      if (/^[^A-Za-z]+$/.test(l)) return -999;
+      if (/\b\d{5}\b/.test(l)) return -999;
+      const alphaCount = (l.match(/[A-Za-z]/g) || []).length;
+      if (alphaCount < 4 || alphaCount / l.length < 0.65) return -999;
+      if (ctx.titleOnlyRe.test(l)) return -999;
+
+      const words = l.split(/\s+/);
+      // Reject lines with digits mixed into words or isolated garbage digits ("ama SEN Bh, > 3 Ee")
+      if (words.some((w) => /^\d+$/.test(w) && words.length >= 3)) return -999;
+      if (words.some(looksLikeGarbageWord)) return -999;
+      // Reject short OCR noise fragments like "co Cig" or "TH A"
+      if (words.length >= 2 && /^[a-z]{1,2}$/.test(words[0]) && !/^(la|el|st|de|mc|mr|ms|dr)$/i.test(words[0])) return -999;
+      if (words.length === 2 && words[0].length <= 2 && words[1].length <= 2) return -999;
+      if (l.length <= 7 && /^[a-z]{2}\s+[A-Z][a-z]{2,4}$/.test(l)) return -999;
+      const singleLetterWords = words.filter((w) => /^[A-Za-z]$/.test(w)).length;
+      if (singleLetterWords >= 2) return -999;
+      if (singleLetterWords >= 1 && words.length <= 2) return -999;
+
+      let score = 0;
+      if (idx <= 3) score += 3.5;
+      else if (idx <= 5) score += 1.5;
+      if (ctx.companyHintRe.test(l)) score += 7;
+      if (ctx.domainStem && ctx.domainStem.length >= 4 && l.toLowerCase().replace(/[^a-z0-9]/g, '').includes(ctx.domainStem)) score += 6;
+      // Universal signal: boost name candidates whose words appear in the email local part (e.g. "ALEX MORGAN" <-> "alexmorgan@...")
+      if (ctx.emailLocal && ctx.emailLocal.length >= 4) {
+        const matchedWords = words
+          .map((w) => w.toLowerCase().replace(/[^a-z]/g, ''))
+          .filter((w) => w.length >= 4 && ctx.emailLocal.includes(w));
+        if (matchedWords.length >= 2) score += 8;
+        else if (matchedWords.length === 1) score += 3;
+      }
+      if (/^[A-Za-z0-9 &.,'’\-]+$/.test(l)) score += 2.5;
+      if (words.length >= 2 && words.length <= 5) {
+        const cleanWords = words.filter((w) => /^[A-Z][A-Za-z&.,'’\-]*$/.test(w)).length;
+        if (cleanWords === words.length) score += 3.5;
+        else if (cleanWords === 0) score -= 2;
+        else score += 0.5;
+      }
+      if (/^[A-Z][A-Z0-9 &.,'’\-]+$/.test(l) && words.length >= 2 && words.length <= 4 && l.length >= 8) score += 2.5;
+      // Reject odd mixed-case gibberish where an uppercase word sits between short lowercase/weird words ("ama SEN Bh")
+      const weirdMix = words.filter((w) => /^[a-z]{2,3}$/.test(w) && !/^(and|the|for|of|by|in|on|at|to|de|la)$/i.test(w)).length;
+      if (weirdMix >= 1 && words.length >= 2 && !ctx.companyHintRe.test(l)) score -= 4;
+      score -= Math.abs(l.length - 18) * 0.04;
+      return score;
+    }
+
+    function parseBusinessCardText(text, passConf = 50) {
+      const lines = String(text || '')
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[|•·\s]+|[|•·\s]+$/g, '').replace(/\s+/g, ' ').trim())
+        .filter((l) => l.length >= 2);
+
+      const emailRes = extractEmail(text);
+      const email = emailRes.email;
+      const emailLiteralAt = emailRes.literalAt;
+      const rawDomainStem = email && email.includes('@')
+        ? email.split('@')[1].split('.')[0].toLowerCase().replace(/[^a-z0-9]/g, '')
+        : '';
+      const domainStem = /^(gmail|yahoo|outlook|hotmail|icloud|aol|live|msn|me|proton|protonmail|mail|comcast|att|verizon)$/.test(rawDomainStem)
+        ? ''
+        : rawDomainStem;
+
+      const phoneMatch = String(text || '').match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s.]?\d{3}[-.\s.]?\d{4}/);
+      const phone = phoneMatch ? phoneMatch[0].trim() : '';
+
+      // Include fuzzy OCR variants of road suffixes (court/couri/cout/coutt/crt, etc.)
+      const streetRe = /(?:^|\b)(\d{1,6}\s+[A-Za-z0-9.#\s'-]{2,42}?\b(?:st|street|str|ave|avenue|av|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|couri|cout|coutt|crt|pl|place|pkwy|parkway|cir|circle|hwy|highway|ste|suite|unit|sq|square|ter|terrace|trl|trail|pike|loop|row)\.?|p\.?\s*o\.?\s*box\s+\d+)/i;
+      const genericHouseRe = /\b(\d{2,6}\s+[A-Z][A-Za-z'.-]{1,20}(?:\s+[A-Za-z'.-]{1,20}){1,4})/;
+      const suiteRe = /^(?:ste|suite|unit|apt|floor|fl|#)\s*[A-Za-z0-9-]+$/i;
+
+      // 1) Find City, State ZIP anywhere on the card FIRST so it can anchor the street line!
+      const csz = extractCityStateZip(lines);
+
+      // 2) Find Street line: suffix match first, then fallback to house-number line preceding City, ST ZIP
+      let street = '';
+      let addrIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        const cleanLine = cleanStreetCandidate(lines[i]);
+        if (phone && cleanLine.replace(/\D/g, '').includes(phone.replace(/\D/g, '').slice(-7))) continue;
+        const sm = cleanLine.match(streetRe);
+        if (sm && sm[1]) {
+          addrIdx = i;
+          street = sm[1].replace(/[;,]+$/, '').trim();
+          if (lines[i + 1] && suiteRe.test(lines[i + 1])) {
+            street += ', ' + lines[i + 1].replace(/[;,]+$/, '').trim();
+          }
+          break;
+        }
+      }
+      if (!street && csz) {
+        // Fallback: check up to 2 lines immediately before City, ST ZIP (handles misspelled suffix like "Argyle Coun")
+        for (let back = 1; back <= 2 && csz.idx - back >= 0; back++) {
+          const idx = csz.idx - back;
+          const cleanLine = cleanStreetCandidate(lines[idx]);
+          if (phone && cleanLine.replace(/\D/g, '').includes(phone.replace(/\D/g, '').slice(-7))) continue;
+          const gm = cleanLine.match(genericHouseRe);
+          if (gm && gm[1] && !/\b(com|net|org|www|@)\b/i.test(gm[1])) {
+            addrIdx = idx;
+            street = gm[1].replace(/[;,]+$/, '').trim();
+            break;
+          }
+        }
+      }
+
+      const hasZipInStreet = street && /\b\d{5}(?:-\d{4})?\b/.test(street);
+      let address = '';
+      if (street && csz && !hasZipInStreet) {
+        const cityLow = csz.value.split(',')[0].toLowerCase();
+        const cleanedStreet = street.replace(new RegExp(`[,\\s]+${cityLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*$`, 'i'), '').trim();
+        address = `${cleanedStreet || street}, ${csz.value}`;
+      } else if (street) {
+        address = street;
+      } else if (csz) {
+        address = csz.value;
+      }
+
+      // 3) Score candidate Company / Customer Name lines
+      const urlRe = /(https?:\/\/|www\.|\.(com|net|org|co|io|shop|store|biz|us)\b)/i;
+      const boilerplateRe = /^(tel|ph|phone|cell|mob|mobile|fax|e[\s-]*mail|mail|web|www|instagram|ig|fb|facebook|tiktok|linkedin|dba|bill\s*to|ship\s*to|address|city,?\s*state|contact\s*name|item\s*#|description|qty|price|total|tax|order|invoice|@)/i;
+      const titleOnlyRe = /^(owner|co-?owner|founder|co-?founder|president|vice\s+president|vp|ceo|coo|cfo|manager|general\s+manager|store\s+manager|buyer|head\s+buyer|sales|sales\s+rep|account\s+executive|director|partner|representative|associate|stylist|merchandiser|wholesale|retail|customer\s+service|digital\s+sales.*)$/i;
+      const companyHintRe = /\b(llc|inc|corp|ltd|boutique|clothing|apparel|fashion|western|ranch|wear|mercantile|trading|supply|outpost|emporium|shop|store|studio|group|enterprises|collections?|market|goods|gifts|designs?|outfitters?|saddle|tack|country|cowboy|cowgirl|boots?|company)\b/i;
+
+      const emailLocal = email && email.includes('@')
+        ? email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '')
+        : '';
+      const ctx = { email, emailLocal, phone, urlRe, streetRe, street, boilerplateRe, titleOnlyRe, companyHintRe, domainStem, csz };
+
+      let bestName = '';
+      let bestScore = -999;
+      lines.forEach((l, i) => {
+        if (i === addrIdx) return;
+        const sc = scoreCustomerName(l, i, ctx);
+        if (sc > bestScore) { bestScore = sc; bestName = l; }
+      });
+
+      return {
+        name: bestName,
+        nameScore: bestScore,
+        email,
+        emailLiteralAt,
+        phone,
+        street,
+        cityStateZip: csz ? csz.value : '',
+        address,
+        passConf,
+      };
+    }
+
+    function mergeCardParses(a, b) {
+      if (!a) return b;
+      if (!b) return a;
+      const hasZip = (s) => /\b\d{5}(?:-\d{4})?\b/.test(String(s || ''));
+      // Prefer higher-confidence street/csz when both exist (prevents conf=34 "4215" beating conf=72 "7420")
+      const street = a.street && b.street
+        ? ((a.passConf ?? 0) >= (b.passConf ?? 0) ? a.street : b.street)
+        : (a.street || b.street || '');
+      const csz = a.cityStateZip && b.cityStateZip
+        ? ((a.passConf ?? 0) >= (b.passConf ?? 0) ? a.cityStateZip : b.cityStateZip)
+        : (a.cityStateZip || b.cityStateZip || '');
+      let address = '';
+      if (street && csz && !hasZip(street)) {
+        const cityLow = csz.split(',')[0].toLowerCase();
+        const cleanedStreet = street.replace(new RegExp(`[,\\s]+${cityLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*$`, 'i'), '').trim();
+        address = `${cleanedStreet || street}, ${csz}`;
+      } else if (hasZip(a.address)) {
+        address = a.address;
+      } else if (hasZip(b.address)) {
+        address = b.address;
+      } else {
+        address = a.address || b.address || '';
+      }
+
+      // Rank name combining parser quality + OCR pass confidence
+      const scoreA = (a.nameScore ?? -999) + (a.nameScore > 0 ? (a.passConf ?? 0) * 0.08 : 0);
+      const scoreB = (b.nameScore ?? -999) + (b.nameScore > 0 ? (b.passConf ?? 0) * 0.08 : 0);
+      const pickAName = scoreA >= scoreB;
+
+      // Rank email: literal-@ ALWAYS beats synthetic, then longer local part (beats truncated), then higher conf
+      let bestEmail = '';
+      let bestEmailLit = false;
+      if (a.email && b.email) {
+        if (a.emailLiteralAt !== b.emailLiteralAt) {
+          bestEmail = a.emailLiteralAt ? a.email : b.email;
+          bestEmailLit = true;
+        } else if ((b.passConf ?? 0) >= (a.passConf ?? 0) + 15) {
+          bestEmail = b.email;
+          bestEmailLit = b.emailLiteralAt;
+        } else if ((a.passConf ?? 0) >= (b.passConf ?? 0) + 15) {
+          bestEmail = a.email;
+          bestEmailLit = a.emailLiteralAt;
+        } else {
+          bestEmail = b.email.length > a.email.length ? b.email : a.email;
+          bestEmailLit = a.emailLiteralAt || b.emailLiteralAt;
+        }
+      } else {
+        bestEmail = a.email || b.email || '';
+        bestEmailLit = a.email ? !!a.emailLiteralAt : !!b.emailLiteralAt;
+      }
+
+      const phone = a.phone && b.phone
+        ? ((a.passConf ?? 0) >= (b.passConf ?? 0) ? a.phone : b.phone)
+        : (a.phone || b.phone || '');
+
+      return {
+        name: (pickAName ? a.name : b.name) || a.name || b.name || '',
+        nameScore: pickAName ? a.nameScore : b.nameScore,
+        email: bestEmail,
+        emailLiteralAt: bestEmailLit,
+        phone,
+        street,
+        cityStateZip: csz,
+        address,
+        passConf: Math.max(a.passConf ?? 0, b.passConf ?? 0),
+      };
+    }
+
+    async function handleBizCard(input) {
+      const file = input && input.files && input.files[0];
+      if (!file) return;
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = async () => {
+        URL.revokeObjectURL(url);
+        const maxDim = 1400;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * scale);
+        c.height = Math.round(img.height * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        pendingBizCardB64 = c.toDataURL('image/jpeg', 0.85);
+        const prev = document.getElementById('bizCardPreview');
+        prev.src = pendingBizCardB64;
+        prev.style.display = 'block';
+
+        if (typeof Tesseract === 'undefined') {
+          return toast('Card saved — OCR library unavailable, fill fields manually.', 'warn');
+        }
+        toast('Reading business card...', '');
+        let worker = null;
+        try {
+          worker = typeof Tesseract.createWorker === 'function' ? await Tesseract.createWorker('eng') : null;
+          const recognize = async (source, psm) => {
+            if (worker) {
+              await worker.setParameters({ tessedit_pageseg_mode: String(psm) });
+              const { data } = await worker.recognize(source);
+              return { text: (data && data.text) || '', conf: (data && data.confidence) || 0 };
+            }
+            const { data } = await Tesseract.recognize(source, 'eng');
+            return { text: (data && data.text) || '', conf: (data && data.confidence) || 0 };
+          };
+
+          // Step 1: PSM 3 (auto page segmentation) on raw image at 0° — beats PSM 6/11 dramatically on two-tone cards!
+          const logs = [];
+          const runPass = async (label, source, psm) => {
+            const r = await recognize(source, psm);
+            logs.push(`--- ${label} (conf=${r.conf.toFixed(0)}) ---\n${r.text.trim()}`);
+            return { parsed: parseBusinessCardText(r.text, r.conf), conf: r.conf };
+          };
+
+          const p0 = await runPass('raw 0° psm3', rotateCardCanvas(img, 0, 1600).toDataURL('image/png'), 3);
+          let bestDeg = 0;
+          let bestConf = p0.conf;
+          let parsed = p0.parsed;
+
+          // Step 2: Auto-detect upside-down (180°) or sideways (90°/270°) photos by confidence
+          if (bestConf < 58 || !parsed.email || !parsed.street || !parsed.cityStateZip) {
+            toast('Checking card orientation...', '');
+            const p180 = await runPass('raw 180° psm3', rotateCardCanvas(img, 180, 1600).toDataURL('image/png'), 3);
+            if (p180.conf > bestConf) { bestDeg = 180; bestConf = p180.conf; }
+            parsed = mergeCardParses(parsed, p180.parsed);
+          }
+          if (bestConf < 50 && (!parsed.email || !parsed.address)) {
+            for (const deg of [90, 270]) {
+              const pr = await runPass(`raw ${deg}° psm3`, rotateCardCanvas(img, deg, 1600).toDataURL('image/png'), 3);
+              if (pr.conf > bestConf) { bestDeg = deg; bestConf = pr.conf; }
+              parsed = mergeCardParses(parsed, pr.parsed);
+            }
+          }
+
+          // Step 3: Only run extra sparse/inverted fallback on the winning orientation if a field is still missing
+          if (!parsed.email || !parsed.street || !parsed.cityStateZip || (parsed.nameScore ?? -999) < 4) {
+            toast('Refining missing fields...', '');
+            const pSparse = await runPass(`raw ${bestDeg}° psm11`, rotateCardCanvas(img, bestDeg, 1800).toDataURL('image/png'), 11);
+            parsed = mergeCardParses(parsed, pSparse.parsed);
+          }
+          if (!parsed.email || !parsed.street || !parsed.cityStateZip) {
+            const pInv = await runPass(`inv ${bestDeg}° psm3`, preprocessCardCanvas(img, 1800, true, bestDeg), 3);
+            parsed = mergeCardParses(parsed, pInv.parsed);
+          }
+
+          const combinedText = logs.join('\n\n');
+          const dbgWrap = document.getElementById('ocrDebugWrap');
+          const dbgText = document.getElementById('ocrDebugText');
+          if (dbgWrap && dbgText) {
+            dbgText.textContent = combinedText.trim();
+            dbgWrap.style.display = 'block';
+          }
+
+          const filled = [];
+          if (parsed.name) {
+            document.getElementById('customerInput').value = parsed.name;
+            filled.push('Name');
+          }
+          if (parsed.email) {
+            document.getElementById('custEmailInput').value = parsed.email;
+            filled.push('Email');
+          }
+          if (parsed.phone) {
+            document.getElementById('custPhoneInput').value = parsed.phone;
+            filled.push('Phone');
+          }
+          if (parsed.address) {
+            document.getElementById('custAddrInput').value = parsed.address;
+            filled.push('Address');
+          }
+          savePrefs();
+          if (filled.length) {
+            toast(`Parsed: ${filled.join(', ')} — verify & tap Save Customer.`, parsed.email ? 'ok' : 'warn');
+          } else {
+            toast('Could not auto-read text — check OCR preview or fill manually.', 'warn');
+          }
+        } catch (err) {
+          toast('Card photo ready (OCR error — fill manually).', 'warn');
+        } finally {
+          if (worker) { try { await worker.terminate(); } catch (_) {} }
+        }
+      };
+      img.src = url;
+      input.value = '';
+    }
+
+    async function saveCustomer() {
+      savePrefs();
+      if (!prefs.customer) return toast('Enter a Customer Name first.', 'warn');
+      const btn = document.getElementById('saveCustomerBtn');
+      if (btn) btn.disabled = true;
+      toast('Saving customer profile...', '');
+      const payload = {
+        action: 'saveCustomer',
+        customer: prefs.customer,
+        email: prefs.custEmail,
+        phone: prefs.custPhone,
+        shippingAddress: prefs.custAddr,
+        billingAddress: prefs.custBill,
+        startShipDate: prefs.startShip,
+        cancelShipDate: prefs.cancelShip,
+        specialNote: prefs.specialNote,
+        paymentNote: prefs.custPay,
+        businessCardBase64: pendingBizCardB64,
+        businessCardMime: 'image/jpeg',
+      };
+      try {
+        const res = await apiPost(payload);
+        if (res && res.ok) {
+          pendingBizCardB64 = '';
+          if (res.warning) {
+            toast('Saved customer info! (' + res.warning + ')', 'warn');
+          } else {
+            toast(res.cardUrl ? 'Saved customer + business card to Drive!' : 'Customer profile saved!', 'ok');
+          }
+        } else {
+          toast((res && res.error) || 'Save failed', 'err');
+        }
+      } catch (_) {
+        enqueueOffline(payload);
+        pendingBizCardB64 = '';
+        toast('Offline — customer saved to queue, will sync automatically!', 'warn');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function emailCustomer() {
+      savePrefs();
+      if (!prefs.customer) return toast('Enter a Customer Name first.', 'warn');
+      if (!prefs.custEmail) return toast('Enter the Customer Email first.', 'warn');
+      const btn = document.getElementById('emailCustomerBtn');
+      if (btn) btn.disabled = true;
+      toast(`Emailing ${prefs.customer}...`, '');
+      try {
+        const res = await apiPost({
+          action: 'emailCustomer',
+          customer: prefs.customer,
+          recipient: prefs.custEmail,
+        });
+        if (res && res.ok) {
+          toast(`Sent ${res.rows} items (${res.totalUnits} units) to ${res.sentTo}!`, 'ok');
+        } else {
+          toast((res && res.error) || 'Email failed', 'err');
+        }
+      } catch (err) {
+        toast('Email error: ' + err.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function newCustomer() {
+      ['customerInput', 'custEmailInput', 'custPhoneInput', 'custAddrInput', 'custBillInput', 'startShipInput', 'cancelShipInput', 'specialNoteInput', 'custPayInput', 'batchInput', 'priceInput', 'barcodeInput', 'styleInput', 'descInput'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      const sameChk = document.getElementById('sameAddrChk');
+      if (sameChk) sameChk.checked = false;
+      QTY_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = 0;
+      });
+      pendingBizCardB64 = '';
+      const p = document.getElementById('bizCardPreview');
+      if (p) { p.src = ''; p.style.display = 'none'; }
+      const dbgWrap = document.getElementById('ocrDebugWrap');
+      const dbgText = document.getElementById('ocrDebugText');
+      if (dbgWrap) dbgWrap.style.display = 'none';
+      if (dbgText) dbgText.textContent = '';
+      savePrefs();
+      lastCode = '';
+      streak = 0;
+      toast('Cleared all fields — ready for next customer!', 'ok');
+    }
+
+    function updateCustomerPill() {
+      const p = document.getElementById('customerPill');
+      p.textContent = prefs.customer ? `1. ${prefs.customer}` : '1. Customer: None';
+      p.classList.toggle('active', !!prefs.customer);
+    }
+
+    function toast(msg, type = '') {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (type ? ' ' + type : '');
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = 'none'; }, 2800);
+    }
+
+    function beep(ok = true) {
+      try {
+        if (navigator.vibrate) navigator.vibrate(ok ? [35] : [40, 40, 40]);
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.frequency.value = ok ? 1046 : 260;
+        g.gain.value = 0.08;
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.09);
+      } catch (_) {}
+    }
+
+    function normKey(code) {
+      const clean = String(code || '').trim().replace(/^'+/, '');
+      return clean.replace(/^0+/, '') || clean;
+    }
+
+    async function apiPost(payload) {
+      savePrefs();
+      const body = Object.assign({}, payload, prefs.token ? { token: prefs.token } : {});
+      const res = await fetch(prefs.apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids CORS preflight on Apps Script
+        body: JSON.stringify(body),
+      });
+      return res.json();
+    }
+
+    async function syncCatalog() {
+      const pill = document.getElementById('catalogPill');
+      pill.textContent = 'Syncing...';
+      try {
+        const res = await apiPost({ action: 'catalog' });
+        if (res && res.ok) {
+          catalog = res.items || {};
+          try { localStorage.setItem('sg_catalog_cache', JSON.stringify(catalog)); } catch (_) {}
+          pill.textContent = `Catalog: ${res.count} ↻`;
+          toast(`Synced ${res.count} catalog items`, 'ok');
+        } else {
+          pill.textContent = 'Catalog: Auth?';
+          toast(res.error || 'Deploy Apps Script as "Anyone" for API sync.', 'warn');
+        }
+      } catch (_) {
+        pill.textContent = 'Catalog: Retry ↻';
+        toast('Need Apps Script Web App set to "Anyone" for external sync.', 'warn');
+      }
+    }
+
+    async function startCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            focusMode: { ideal: 'continuous' },
+          },
+          audio: false,
+        });
+        const video = document.getElementById('video');
+        video.srcObject = stream;
+        track = stream.getVideoTracks()[0];
+        await video.play();
+        document.getElementById('reticleHint').textContent = 'Align barcode inside box';
+        runScanLoop();
+      } catch (err) {
+        document.getElementById('reticleHint').textContent = 'Camera blocked: ' + err.name;
+        toast('Live camera requires HTTPS (outside Apps Script iframe).', 'err');
+      }
+    }
+
+    async function toggleTorch() {
+      if (!track || !track.getCapabilities) return toast('Flash not supported on this device.', 'warn');
+      const caps = track.getCapabilities();
+      if (!caps.torch) return toast('No flashlight control on this camera.', 'warn');
+      torchOn = !torchOn;
+      await track.applyConstraints({ advanced: [{ torch: torchOn }] });
+      document.getElementById('torchBtn').textContent = torchOn ? 'Flash ON' : 'Flash';
+    }
+
+    let detector = null;
+    if (typeof BarcodeDetector !== 'undefined') {
+      try {
+        detector = new BarcodeDetector({
+          // Prioritize Code 128 + standard retail UPC/EAN-13; omit EAN-8 to stop 8-digit misreads of Code 128
+          formats: ['code_128', 'upc_a', 'ean_13', 'code_39', 'qr_code'],
+        });
+      } catch (_) {}
+    }
+
+    function decodeWithQuagga(canvas) {
+      if (typeof Quagga === 'undefined') return Promise.resolve(null);
+      return new Promise((resolve) => {
+        try {
+          Quagga.decodeSingle({
+            src: canvas.toDataURL('image/jpeg', 0.65),
+            numOfWorkers: 0,
+            locate: true,
+            inputStream: { size: 640 },
+            locator: { patchSize: 'large', halfSample: true },
+            // Code 128 FIRST; drop ean_8/upc_e to avoid false 8-digit reads like 50202591
+            decoder: { readers: ['code_128_reader', 'upc_reader', 'ean_reader', 'code_39_reader'] },
+          }, (r) => {
+            const c = r && r.codeResult;
+            if (!c || !c.code) return resolve(null);
+            const codeStr = String(c.code).trim();
+            const isCatalogHit = !!(catalog[codeStr] || catalog[normKey(codeStr)]);
+            const errs = (c.decodedCodes || []).map((x) => x.error).filter((e) => typeof e === 'number');
+            if (errs.length && !isCatalogHit) {
+              errs.sort((a, b) => a - b);
+              if (errs[Math.floor(errs.length / 2)] > 0.12) return resolve(null);
+            }
+            resolve(codeStr);
+          });
+        } catch (_) { resolve(null); }
+      });
+    }
+
+    let isDecoding = false;
+    function runScanLoop() {
+      const video = document.getElementById('video');
+      const canvas = document.getElementById('workCanvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+      const tick = async () => {
+        if (scanning && !isDecoding && video.readyState >= 2) {
+          isDecoding = true;
+          try {
+            // Crop tight center viewfinder — much faster & cleaner Code 128 reads
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            const cw = Math.round(vw * 0.90);
+            const ch = Math.round(vh * 0.30);
+            const sx = Math.round((vw - cw) / 2);
+            const sy = Math.round((vh - ch) / 2);
+            canvas.width = Math.min(cw, 720);
+            canvas.height = Math.round((ch / cw) * canvas.width);
+            ctx.drawImage(video, sx, sy, cw, ch, 0, 0, canvas.width, canvas.height);
+
+            let code = null;
+            if (detector) {
+              try {
+                const hits = await detector.detect(canvas);
+                if (hits && hits.length && hits[0].rawValue) code = String(hits[0].rawValue).trim();
+              } catch (_) {}
+            }
+            if (!code) code = await decodeWithQuagga(canvas);
+
+            if (code) {
+              const isCatalogHit = !!(catalog[code] || catalog[normKey(code)]);
+              if (isCatalogHit) {
+                // Instant 1-frame lock for known catalog barcodes!
+                onBarcodeLocked(code);
+              } else {
+                // Require 2 identical frames for unknown barcodes to prevent phantom misreads
+                if (code === lastCode) streak++;
+                else { lastCode = code; streak = 1; }
+                if (streak >= 2) {
+                  onBarcodeLocked(code);
+                }
+              }
+            }
+          } finally {
+            isDecoding = false;
+          }
+        }
+        scanTimer = setTimeout(tick, detector ? 55 : 85);
+      };
+      tick();
+    }
+
+    function onBarcodeLocked(code) {
+      scanning = false;
+      streak = 0;
+      beep(true);
+      const ret = document.getElementById('reticle');
+      ret.classList.add('locked');
+      setTimeout(() => ret.classList.remove('locked'), 350);
+
+      document.getElementById('barcodeInput').value = code;
+      lookupCurrent();
+      openSheet('itemSheet');
+    }
+
+    function normalizeSizesList(val) {
+      if (Array.isArray(val)) return val.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean);
+      const raw = String(val || '').trim();
+      if (!raw) return [];
+      return raw.split(/[,;/|\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+    }
+
+    function applyVisibleSizes(sizesArr, forceAll = false) {
+      const normalized = normalizeSizesList(sizesArr);
+      activeSizes = normalized.length ? normalized : DEFAULT_SIZES.slice();
+      showingAllSizes = forceAll;
+      const toShow = forceAll ? ALL_SIZES : activeSizes;
+      const showSet = new Set(toShow);
+      let visibleCount = 0;
+
+      document.querySelectorAll('#sizesGrid .size-box').forEach((box) => {
+        const sz = box.getAttribute('data-size');
+        const visible = showSet.has(sz);
+        box.style.display = visible ? '' : 'none';
+        if (!visible) {
+          const inp = document.getElementById('qty' + sz);
+          if (inp) inp.value = 0;
+        } else {
+          visibleCount++;
+        }
+      });
+
+      const grid = document.getElementById('sizesGrid');
+      if (grid) {
+        const cols = Math.max(1, Math.min(visibleCount, 6));
+        grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+      }
+      const lbl = document.getElementById('sizesLabel');
+      if (lbl) lbl.textContent = forceAll ? 'Quantities (All sizes)' : `Sizes: ${toShow.join(', ')}`;
+      const btn = document.getElementById('toggleAllSizesBtn');
+      if (btn) btn.textContent = forceAll ? 'Only available sizes' : 'Show all sizes';
+    }
+
+    function toggleShowAllSizes() {
+      applyVisibleSizes(activeSizes, !showingAllSizes);
+    }
+
+    function lookupCurrent() {
+      const code = document.getElementById('barcodeInput').value.trim();
+      const hit = catalog[code] || catalog[normKey(code)];
+      const photoWrap = document.getElementById('itemPhotoWrap');
+      const photoImg = document.getElementById('itemPhotoImg');
+      const photoStyle = document.getElementById('itemPhotoStyle');
+      const photoMeta = document.getElementById('itemPhotoMeta');
+
+      if (hit) {
+        document.getElementById('styleInput').value = hit.styleNumber;
+        document.getElementById('descInput').value = hit.description || '';
+        document.getElementById('priceInput').value =
+          hit.price !== undefined && hit.price !== '' && hit.price !== null
+            ? Number(hit.price).toFixed(2)
+            : '';
+        document.getElementById('saveCatalogChk').checked = false;
+        document.getElementById('itemTitle').textContent = hit.styleNumber;
+
+        const sizes = normalizeSizesList(hit.sizes);
+        applyVisibleSizes(sizes.length ? sizes : DEFAULT_SIZES, false);
+        if (photoWrap) photoWrap.style.display = 'none';
+      } else {
+        document.getElementById('styleInput').value = '';
+        document.getElementById('descInput').value = '';
+        document.getElementById('priceInput').value = '';
+        document.getElementById('saveCatalogChk').checked = true;
+        document.getElementById('itemTitle').textContent = 'New Barcode';
+        if (photoWrap) photoWrap.style.display = 'none';
+        applyVisibleSizes(DEFAULT_SIZES, false);
+      }
+    }
+
+    function step(id, delta) {
+      const el = document.getElementById(id);
+      el.value = Math.max(0, (parseInt(el.value, 10) || 0) + delta);
+    }
+
+    function openManual() {
+      scanning = false;
+      document.getElementById('barcodeInput').value = '';
+      document.getElementById('styleInput').value = '';
+      document.getElementById('descInput').value = '';
+      openSheet('itemSheet');
+      document.getElementById('barcodeInput').focus();
+    }
+
+    function openSheet(id) {
+      closeSheets(false);
+      document.getElementById(id).classList.add('open');
+    }
+
+    function closeItemSheet() {
+      QTY_IDS.forEach((id) => { document.getElementById(id).value = 0; });
+      closeSheets(true);
+    }
+
+    function closeSheets(resume = true) {
+      document.querySelectorAll('.sheet').forEach((s) => s.classList.remove('open'));
+      if (resume) {
+        lastCode = '';
+        streak = 0;
+        scanning = true;
+      }
+    }
+
+    async function saveOrder() {
+      savePrefs();
+      const payload = {
+        barcode: document.getElementById('barcodeInput').value.trim(),
+        styleNumber: document.getElementById('styleInput').value.trim(),
+        description: document.getElementById('descInput').value.trim(),
+        price: document.getElementById('priceInput').value.trim(),
+        batch: prefs.batch,
+        customer: prefs.customer,
+        saveToCatalog: document.getElementById('saveCatalogChk').checked,
+        sizes: activeSizes.join(', '),
+        xs: parseInt(document.getElementById('qtyXS').value, 10) || 0,
+        s: parseInt(document.getElementById('qtyS').value, 10) || 0,
+        m: parseInt(document.getElementById('qtyM').value, 10) || 0,
+        l: parseInt(document.getElementById('qtyL').value, 10) || 0,
+        xl: parseInt(document.getElementById('qtyXL').value, 10) || 0,
+        xxl: parseInt(document.getElementById('qtyXXL').value, 10) || 0,
+      };
+      const btn = document.getElementById('saveBtn');
+      btn.disabled = true;
+      try {
+        const res = await apiPost(payload);
+        if (res && res.ok) {
+          if (payload.saveToCatalog) {
+            catalog[payload.barcode] = {
+              styleNumber: payload.styleNumber,
+              description: payload.description,
+              price: payload.price ? Number(payload.price) : '',
+              sizes: activeSizes.slice(),
+            };
+            catalog[normKey(payload.barcode)] = catalog[payload.barcode];
+            try { localStorage.setItem('sg_catalog_cache', JSON.stringify(catalog)); } catch (_) {}
+          }
+          document.getElementById('priceInput').value = '';
+          toast(
+            `Added ${res.styleNumber} (${res.total})${res.customer ? ' → ' + res.customer : ''}`,
+            'ok'
+          );
+          showUndoBar(`Added ${res.styleNumber} (${res.total})`, {
+            row: res.row,
+            customerRow: res.customerRow,
+            customer: res.customer,
+            barcode: payload.barcode,
+            styleNumber: res.styleNumber,
+          });
+          closeItemSheet();
+        } else {
+          toast((res && res.error) || 'Save failed', 'err');
+        }
+      } catch (err) {
+        if (!payload.barcode || !payload.styleNumber) {
+          toast('Enter Barcode and Style Number first.', 'warn');
+        } else {
+          enqueueOffline(payload);
+          if (payload.saveToCatalog) {
+            catalog[payload.barcode] = {
+              styleNumber: payload.styleNumber,
+              description: payload.description,
+              price: payload.price ? Number(payload.price) : '',
+              sizes: activeSizes.slice(),
+            };
+            catalog[normKey(payload.barcode)] = catalog[payload.barcode];
+            try { localStorage.setItem('sg_catalog_cache', JSON.stringify(catalog)); } catch (_) {}
+          }
+          const tot = payload.xs + payload.s + payload.m + payload.l + payload.xl + payload.xxl;
+          document.getElementById('priceInput').value = '';
+          toast(`Saved offline (${payload.styleNumber}, ${tot}) — will auto-sync!`, 'warn');
+          showUndoBar(`Queued ${payload.styleNumber} (${tot})`, {
+            queued: true,
+            barcode: payload.barcode,
+            styleNumber: payload.styleNumber,
+          });
+          closeItemSheet();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    window.addEventListener('online', () => flushOfflineQueue(false));
+    persistOfflineQueue();
+    applyVisibleSizes(DEFAULT_SIZES, false);
+    startCamera();
+    syncCatalog();
+    flushOfflineQueue(false);
+  </script>
+</body>
+</html>

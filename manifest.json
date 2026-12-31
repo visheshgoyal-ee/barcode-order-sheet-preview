@@ -1,0 +1,19 @@
+{
+  "name": "Scan & Go Order Sheet",
+  "short_name": "Scan & Go",
+  "description": "Fast trade-show barcode scanner & wholesale order taker with offline queue.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
